@@ -49,29 +49,21 @@ class ScanRepository:
         cache_window_minutes: int = 60,
     ) -> str:
         """
-        Generate idempotency key for deduplication.
+        Generate unique idempotency key for each scan.
         
-        Logic:
-        - Hash of (image_name + tag + registry + time_bucket)
-        - time_bucket = floor(current_time / cache_window)
-        - Ensures same image scanned within cache window returns same key
+        UPDATED for Multiple Scan Support:
+        - Now includes high-precision timestamp for uniqueness
+        - Each scan gets a unique key even for the same image
+        - Maintains the original format for audit/tracking purposes
         
-        Example:
-        - nginx:latest at 10:15 -> bucket 10:00-11:00
-        - nginx:latest at 10:45 -> same bucket, same key
-        - nginx:latest at 11:05 -> new bucket, new key
+        Format: hash(registry/image:tag:timestamp_ms)
         """
-        # Calculate time bucket (floor division by cache window)
+        # Use high-precision timestamp for uniqueness
         now = datetime.now(timezone.utc)
-        bucket_start = now.replace(
-            minute=(now.minute // cache_window_minutes) * cache_window_minutes,
-            second=0,
-            microsecond=0,
-        )
-        bucket_str = bucket_start.strftime("%Y%m%d%H%M")
+        timestamp_ms = int(now.timestamp() * 1000)  # Milliseconds for uniqueness
         
-        # Create deterministic hash
-        key_source = f"{registry}/{image_name}:{image_tag}:{bucket_str}"
+        # Create unique hash for each scan request
+        key_source = f"{registry}/{image_name}:{image_tag}:{timestamp_ms}"
         return hashlib.sha256(key_source.encode()).hexdigest()[:32]
     
     async def find_cached_scan(
@@ -101,7 +93,7 @@ class ScanRepository:
                     VulnerabilityScan.image_name == image_name,
                     VulnerabilityScan.image_tag == image_tag,
                     VulnerabilityScan.registry == registry,
-                    VulnerabilityScan.status == ScanStatus.COMPLETED,
+                    VulnerabilityScan.status == ScanStatus.completed,
                     VulnerabilityScan.created_at >= cutoff_time,
                 )
             )
@@ -236,7 +228,7 @@ class ScanRepository:
         """
         stmt = (
             select(VulnerabilityScan)
-            .where(VulnerabilityScan.status == ScanStatus.PENDING)
+            .where(VulnerabilityScan.status == ScanStatus.pending)
             .order_by(VulnerabilityScan.created_at)
             .limit(limit)
         )
@@ -262,7 +254,7 @@ class ScanRepository:
             select(VulnerabilityScan)
             .where(
                 and_(
-                    VulnerabilityScan.status == ScanStatus.FAILED,
+                    VulnerabilityScan.status == ScanStatus.failed,
                     VulnerabilityScan.retry_count < max_retries,
                     or_(
                         VulnerabilityScan.error_code.is_(None),
@@ -299,7 +291,7 @@ class ScanRepository:
                 and_(
                     VulnerabilityScan.image_name == image_name,
                     VulnerabilityScan.image_tag == image_tag,
-                    VulnerabilityScan.status == ScanStatus.COMPLETED,
+                    VulnerabilityScan.status == ScanStatus.completed,
                     VulnerabilityScan.created_at >= cutoff_date,
                 )
             )
@@ -319,7 +311,7 @@ class ScanRepository:
                 VulnerabilityScan.compliance_status,
                 func.count(VulnerabilityScan.id).label("count"),
             )
-            .where(VulnerabilityScan.status == ScanStatus.COMPLETED)
+            .where(VulnerabilityScan.status == ScanStatus.completed)
             .group_by(VulnerabilityScan.compliance_status)
         )
         
@@ -344,7 +336,7 @@ class ScanRepository:
                 VulnerabilityScan.image_tag,
                 func.max(VulnerabilityScan.created_at).label("max_created"),
             )
-            .where(VulnerabilityScan.status == ScanStatus.COMPLETED)
+            .where(VulnerabilityScan.status == ScanStatus.completed)
             .group_by(VulnerabilityScan.image_name, VulnerabilityScan.image_tag)
             .subquery()
         )

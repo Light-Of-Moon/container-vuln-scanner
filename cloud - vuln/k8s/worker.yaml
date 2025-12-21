@@ -21,7 +21,7 @@ data:
   WORKER_POLL_INTERVAL_SECONDS: "5"
   
   # Trivy Settings
-  TRIVY_BINARY_PATH: "/usr/local/bin/trivy"
+  TRIVY_BINARY_PATH: "/usr/bin/trivy"
   TRIVY_CACHE_DIR: "/root/.cache/trivy"
   TRIVY_TIMEOUT_SECONDS: "300"
   
@@ -133,7 +133,7 @@ spec:
       containers:
         - name: worker
           image: vulnscan-worker:latest
-          imagePullPolicy: Always
+          imagePullPolicy: Never
           
           command:
             - python
@@ -155,12 +155,13 @@ spec:
               memory: "1Gi"
           
           # Liveness: Check if worker process is running
+          # Using /proc filesystem since pgrep/ps aren't available in slim Python images
           livenessProbe:
             exec:
               command:
                 - /bin/sh
                 - -c
-                - pgrep -f "python -m app.worker" || pgrep -f "worker.py"
+                - cat /proc/1/cmdline | grep -q "app.worker"
             initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 10

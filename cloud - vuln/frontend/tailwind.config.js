@@ -6,26 +6,26 @@ export default {
   ],
   theme: {
     extend: {
-      // Cyber-Security Dashboard Color Palette
+      // Cyberpunk color palette
       colors: {
         // Background colors
-        'cyber-black': '#0b1121',
-        'cyber-dark': '#1e293b',
-        'cyber-gray': '#334155',
-        'cyber-border': '#475569',
+        'cyber-black': '#0a0a0f',
+        'cyber-dark': '#12121a',
+        'cyber-gray': '#1a1a2e',
+        'cyber-border': '#2a2a3e',
         
         // Severity levels (CVSS-aligned)
-        'severity-critical': '#ef4444',
-        'severity-high': '#f97316',
-        'severity-medium': '#eab308',
-        'severity-low': '#22c55e',
+        'severity-critical': '#ff3366',
+        'severity-high': '#ff6b35',
+        'severity-medium': '#ffcc00',
+        'severity-low': '#00ccff',
         'severity-unknown': '#6b7280',
         
         // Accent colors
-        'neon-blue': '#3b82f6',
-        'neon-cyan': '#06b6d4',
-        'neon-green': '#10b981',
-        'neon-purple': '#8b5cf6',
+        'neon-blue': '#00d4ff',
+        'neon-cyan': '#00fff5',
+        'neon-green': '#00ff88',
+        'neon-purple': '#bf00ff',
         
         // Status colors
         'status-scanning': '#3b82f6',
@@ -36,41 +36,30 @@ export default {
       
       // Custom font families
       fontFamily: {
-        'mono': ['JetBrains Mono', 'Fira Code', 'Monaco', 'Consolas', 'monospace'],
+        'mono': ['JetBrains Mono', 'Fira Code', 'monospace'],
         'display': ['Inter', 'system-ui', 'sans-serif'],
       },
       
       // Custom animations
       animation: {
         'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-        'pulse-fast': 'pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-        'scan-line': 'scan-line 2s ease-in-out infinite',
         'glow': 'glow 2s ease-in-out infinite alternate',
-        'fade-in': 'fade-in 0.3s ease-out',
-        'slide-up': 'slide-up 0.3s ease-out',
-        'slide-down': 'slide-down 0.3s ease-out',
+        'slide-in': 'slideIn 0.3s ease-out',
+        'fade-in': 'fadeIn 0.2s ease-out',
       },
       
       keyframes: {
-        'scan-line': {
-          '0%, 100%': { transform: 'translateX(-100%)' },
-          '50%': { transform: 'translateX(100%)' },
+        glow: {
+          '0%': { boxShadow: '0 0 5px rgba(0, 212, 255, 0.5)' },
+          '100%': { boxShadow: '0 0 20px rgba(0, 212, 255, 0.8)' },
         },
-        'glow': {
-          '0%': { boxShadow: '0 0 5px currentColor, 0 0 10px currentColor' },
-          '100%': { boxShadow: '0 0 10px currentColor, 0 0 20px currentColor, 0 0 30px currentColor' },
-        },
-        'fade-in': {
-          '0%': { opacity: '0' },
-          '100%': { opacity: '1' },
-        },
-        'slide-up': {
+        slideIn: {
           '0%': { transform: 'translateY(10px)', opacity: '0' },
           '100%': { transform: 'translateY(0)', opacity: '1' },
         },
-        'slide-down': {
-          '0%': { transform: 'translateY(-10px)', opacity: '0' },
-          '100%': { transform: 'translateY(0)', opacity: '1' },
+        fadeIn: {
+          '0%': { opacity: '0' },
+          '100%': { opacity: '1' },
         },
       },
       

@@ -142,7 +142,7 @@ spec:
       containers:
         - name: api
           image: vulnscan-api:latest
-          imagePullPolicy: Always
+          imagePullPolicy: Never
           
           ports:
             - name: http
@@ -165,7 +165,6 @@ spec:
           
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -173,7 +172,7 @@ spec:
           # Health Probes
           livenessProbe:
             httpGet:
-              path: /health/live
+              path: /health
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 15
@@ -182,7 +181,7 @@ spec:
           
           readinessProbe:
             httpGet:
-              path: /health/ready
+              path: /health
               port: 8000
             initialDelaySeconds: 5
             periodSeconds: 10

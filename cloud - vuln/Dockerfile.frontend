@@ -26,7 +26,8 @@ RUN npm ci --prefer-offline --no-audit || npm install
 COPY frontend/ .
 
 # Set build-time environment variables
-ARG VITE_API_URL=http://localhost:8000
+# Empty string means use relative URLs (same-origin), which works with nginx proxy
+ARG VITE_API_URL=""
 ENV VITE_API_URL=${VITE_API_URL}
 
 # Build the application

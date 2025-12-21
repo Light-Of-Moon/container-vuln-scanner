@@ -89,8 +89,7 @@ const StatWidget = ({
   const colors = colorMap[color] || colorMap['neon-blue'];
 
   return (
-    <HUDCard glowColor={colors.glow} className="group">
-
+    <HUDCard glowColor={colors.glow} className="group hover-lift animate-scale-in">
       <div className="flex items-start justify-between">
         <div className="flex-1">
           {/* Title */}
@@ -100,7 +99,7 @@ const StatWidget = ({
           
           {/* Value */}
           <div className="flex items-baseline gap-2">
-            <span className={`text-3xl font-bold ${colors.text} ${pulse ? 'animate-pulse-slow' : ''}`}>
+            <span className={`text-3xl font-bold ${colors.text} ${pulse ? 'animate-pulse' : ''}`}>
               {typeof value === 'number' ? value.toLocaleString() : value}
             </span>
             {trend && (
@@ -127,7 +126,7 @@ const StatWidget = ({
         {/* Icon */}
         <div className={`
           p-2 rounded-lg ${colors.bg}
-          group-hover:scale-110 transition-transform duration-300
+          group-hover:scale-110 group-hover:rotate-6 transition-all duration-300
         `}>
           <Icon className={`w-5 h-5 ${colors.text}`} />
         </div>

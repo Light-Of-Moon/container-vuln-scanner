@@ -63,7 +63,7 @@ END $$;
 CREATE TABLE IF NOT EXISTS vulnerability_scans (
     -- Primary Key & Identifiers
     id                      UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    idempotency_key         VARCHAR(64) UNIQUE,
+    idempotency_key         VARCHAR(64),
     
     -- Image Identification
     image_name              VARCHAR(255) NOT NULL,
@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS vulnerability_scans (
 COMMENT ON TABLE vulnerability_scans IS 'Primary table for container vulnerability scan results';
 
 -- Column comments
-COMMENT ON COLUMN vulnerability_scans.idempotency_key IS 'Hash of (image_name + tag + timestamp_bucket) for deduplication';
+COMMENT ON COLUMN vulnerability_scans.idempotency_key IS 'Unique identifier for each scan request (no longer used for deduplication - multiple scans allowed)';
 COMMENT ON COLUMN vulnerability_scans.raw_report IS 'Complete Trivy JSON output (preserved for audit)';
 COMMENT ON COLUMN vulnerability_scans.risk_score IS 'Weighted risk score: Critical=100, High=50, Medium=10, Low=1';
 COMMENT ON COLUMN vulnerability_scans.is_compliant IS 'True if no Critical/High CVEs found';

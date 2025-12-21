@@ -229,12 +229,12 @@ class ScanService:
     def _calculate_progress(status: ScanStatus) -> int:
         """Map scan status to progress percentage."""
         progress_map = {
-            ScanStatus.PENDING: 0,
-            ScanStatus.PULLING: 20,
-            ScanStatus.SCANNING: 50,
-            ScanStatus.PARSING: 80,
-            ScanStatus.COMPLETED: 100,
-            ScanStatus.FAILED: 100,
+            ScanStatus.pending: 0,
+            ScanStatus.pulling: 20,
+            ScanStatus.scanning: 50,
+            ScanStatus.parsing: 80,
+            ScanStatus.completed: 100,
+            ScanStatus.failed: 100,
         }
         return progress_map.get(status, 0)
     
@@ -252,25 +252,25 @@ class ScanService:
         triggered_by: str | None = None,
     ) -> ScanResult:
         """
-        Submit a scan request with idempotency handling.
+        Submit a scan request - ALWAYS creates new scan for multiple scan support.
         
-        IDEMPOTENCY LOGIC:
-        ==================
-        1. Normalize the image reference (nginx -> nginx:latest)
-        2. Check for COMPLETED scan within cache TTL (default 60 min)
-        3. If found AND force=False: Return cached result (no new scan)
-        4. If not found OR force=True: Create new scan, trigger worker
+        MULTIPLE SCAN SUPPORT:
+        ======================
+        This method has been modified to support multiple scans of the same image.
+        - ALWAYS creates a new scan with a unique ID
+        - Each scan gets a unique ID regardless of image
+        - No caching or in-progress checks - every request creates a new scan
         
         Args:
             image_name: Docker image name (e.g., "nginx", "python")
             image_tag: Image tag (default: "latest")
             registry: Container registry (default: "docker.io")
-            force_rescan: Bypass cache and force new scan
+            force_rescan: Ignored - always creates new scan for backward compatibility
             background_tasks: FastAPI BackgroundTasks for async worker trigger
             triggered_by: User/system that initiated the request
             
         Returns:
-            ScanResult with scan entity and cache_hit flag
+            ScanResult with scan entity (newly_created=True always)
             
         Raises:
             DatabaseConnectionException: If database is unavailable
@@ -282,48 +282,22 @@ class ScanService:
         )
         full_image = f"{norm_registry}/{norm_name}:{norm_tag}"
         
-        logger.info(f"Processing scan request for: {full_image} (force={force_rescan})")
+        logger.info(f"Processing scan request for: {full_image}")
         
         try:
-            # Step 2: Check cache (unless force_rescan is True)
-            if not force_rescan:
-                cached_scan = await self._check_cache(
-                    norm_name, norm_tag, norm_registry
-                )
-                
-                if cached_scan:
-                    logger.info(
-                        f"Cache hit for {full_image}, returning scan {cached_scan.id}"
-                    )
-                    return ScanResult(
-                        scan=cached_scan,
-                        cache_hit=True,
-                        newly_created=False,
-                    )
+            # =========================================================
+            # MULTIPLE SCAN SUPPORT: Always create a new scan
+            # No caching, no in-progress checks - every request is unique
+            # =========================================================
             
-            # Step 3: Check for in-progress scan (avoid duplicate work)
-            in_progress = await self._check_in_progress(
-                norm_name, norm_tag, norm_registry
-            )
-            
-            if in_progress and not force_rescan:
-                logger.info(
-                    f"Scan already in progress for {full_image}: {in_progress.id}"
-                )
-                return ScanResult(
-                    scan=in_progress,
-                    cache_hit=False,
-                    newly_created=False,
-                )
-            
-            # Step 4: Create new scan
+            # Always create a new scan (allows multiple scans of same image)
             new_scan = await self._create_scan(
                 norm_name, norm_tag, norm_registry, triggered_by
             )
             
             logger.info(f"Created new scan {new_scan.id} for {full_image}")
             
-            # Step 5: Trigger background worker
+            # Trigger background worker for the new scan
             if background_tasks:
                 background_tasks.add_task(
                     trigger_worker_task,
@@ -343,6 +317,26 @@ class ScanService:
                 operation="scan_submission",
                 reason=str(e),
             ) from e
+    
+    # =========================================================================
+    # DEPRECATED METHODS (kept for reference)
+    # =========================================================================
+    
+    # async def _find_or_create_scan_atomic(
+    #     self,
+    #     image_name: str,
+    #     image_tag: str,
+    #     registry: str,
+    #     triggered_by: str | None,
+    #     force_rescan: bool,
+    # ) -> ScanResult:
+    #     """
+    #     DEPRECATED: No longer needed with multiple scan support.
+    #     
+    #     Previously atomically found an in-progress scan or created a new one.
+    #     Now replaced with simpler logic that always creates new scans.
+    #     """
+    #     pass
     
     async def _check_cache(
         self,
@@ -379,10 +373,10 @@ class ScanService:
         from sqlalchemy import select, and_
         
         in_progress_states = [
-            ScanStatus.PENDING,
-            ScanStatus.PULLING,
-            ScanStatus.SCANNING,
-            ScanStatus.PARSING,
+            ScanStatus.pending,
+            ScanStatus.pulling,
+            ScanStatus.scanning,
+            ScanStatus.parsing,
         ]
         
         stmt = (
@@ -411,7 +405,7 @@ class ScanService:
         """
         Create a new scan record in PENDING state.
         """
-        # Generate idempotency key
+        # Generate unique idempotency key for tracking (no longer used for deduplication)
         idempotency_key = ScanRepository.generate_idempotency_key(
             image_name=image_name,
             image_tag=image_tag,
@@ -419,12 +413,12 @@ class ScanService:
             cache_window_minutes=self.cache_ttl_minutes,
         )
         
-        # Create scan entity
+        # Create scan entity - each scan is unique regardless of image
         scan = VulnerabilityScan(
             image_name=image_name,
             image_tag=image_tag,
             registry=registry,
-            status=ScanStatus.PENDING,
+            status=ScanStatus.pending,
             idempotency_key=idempotency_key,
         )
         
@@ -435,8 +429,8 @@ class ScanService:
         await self.audit_repo.log_transition(
             scan_id=scan.id,
             previous_status=None,
-            new_status=ScanStatus.PENDING,
-            message="Scan request received",
+            new_status=ScanStatus.pending,
+            message="Scan request received - multiple scan support enabled",
             triggered_by=triggered_by or "api",
         )
         
@@ -498,16 +492,16 @@ class ScanService:
             )
             
             # Calculate counts
-            completed = sum(1 for s in all_scans if s.status == ScanStatus.COMPLETED)
-            failed = sum(1 for s in all_scans if s.status == ScanStatus.FAILED)
+            completed = sum(1 for s in all_scans if s.status == ScanStatus.completed)
+            failed = sum(1 for s in all_scans if s.status == ScanStatus.failed)
             pending = sum(
                 1 for s in all_scans
-                if s.status in [ScanStatus.PENDING, ScanStatus.PULLING, 
-                                ScanStatus.SCANNING, ScanStatus.PARSING]
+                if s.status in [ScanStatus.pending, ScanStatus.pulling, 
+                                ScanStatus.scanning, ScanStatus.parsing]
             )
             
             # Compliance counts (from completed scans only)
-            completed_scans = [s for s in all_scans if s.status == ScanStatus.COMPLETED]
+            completed_scans = [s for s in all_scans if s.status == ScanStatus.completed]
             compliant = sum(1 for s in completed_scans if s.is_compliant)
             non_compliant = len(completed_scans) - compliant
             
@@ -631,3 +625,42 @@ async def trigger_worker_task(scan_id: UUID) -> None:
         )
     except Exception as e:
         logger.error(f"Worker task failed for scan {scan_id}: {e}")
+
+
+# =============================================================================
+# STANDALONE HELPER FUNCTIONS - For API Layer
+# =============================================================================
+
+async def create_scan_request(
+    session: AsyncSession,
+    image_name: str,
+    image_tag: str = "latest",
+    registry: str = "docker.io",
+    force_rescan: bool = False,
+    triggered_by: str | None = None,
+) -> VulnerabilityScan:
+    """
+    Standalone helper function to create a scan request.
+    
+    This wraps the ScanService class method for easier use from the API layer.
+    
+    Args:
+        session: SQLAlchemy async session
+        image_name: Docker image name (e.g., "nginx", "python")
+        image_tag: Image tag (default: "latest")
+        registry: Container registry (default: "docker.io")
+        force_rescan: Bypass cache and force new scan
+        triggered_by: User/system that initiated the request
+        
+    Returns:
+        VulnerabilityScan instance (either cached or newly created)
+    """
+    service = ScanService(session)
+    result = await service.submit_scan_request(
+        image_name=image_name,
+        image_tag=image_tag,
+        registry=registry,
+        force_rescan=force_rescan,
+        triggered_by=triggered_by,
+    )
+    return result.scan

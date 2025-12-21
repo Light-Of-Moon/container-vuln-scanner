@@ -298,3 +298,15 @@ async def execute_raw_sql(sql: str, params: dict | None = None) -> list:
     async with get_db_session() as session:
         result = await session.execute(text(sql), params or {})
         return result.fetchall()
+
+
+# Export all needed items
+__all__ = [
+    "Base",
+    "engine", 
+    "async_session_factory",
+    "get_db_session",
+    "init_db",
+    "close_db",
+    "DATABASE_URL",
+]

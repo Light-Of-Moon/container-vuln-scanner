@@ -1,783 +1,427 @@
 """
-FastAPI Application - Container Vulnerability Scanner API
-=========================================================
-Production-grade API with:
-1. Strict idempotency for scan requests
-2. Rate limiting per client
-3. Graceful error handling
-4. Health checks for Kubernetes
-5. CORS and security middleware
-
-API Design:
-- POST /api/v1/scan - Submit scan with idempotency
-- GET /api/v1/scan/{id} - Get full scan report
-- GET /api/v1/scan/{id}/status - Lightweight status polling
-- GET /api/v1/scans - List scans with pagination
-- GET /api/v1/dashboard/stats - Aggregated metrics
+Container Vulnerability Scanner - FastAPI Application
 """
 
-import logging
-import time
+import os
 import uuid
+import logging
+from datetime import datetime
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from typing import Annotated
+from typing import Optional, List
 
-from fastapi import (
-    FastAPI,
-    Depends,
-    HTTPException,
-    BackgroundTasks,
-    Query,
-    Path,
-    Request,
-    Response,
-    status,
-)
+from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.exceptions import RequestValidationError
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.exc import SQLAlchemyError
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func, desc
 
-from app.config import settings
-from app.database import get_db, init_db, close_db, health_check as db_health_check
-from app.services import ScanService
-from app.schemas import (
-    ScanRequest,
-    ScanCreatedResponse,
-    ScanDetailResponse,
-    ScanSummaryResponse,
-    ScanListResponse,
-    PaginationMeta,
-    ErrorResponse,
-    ErrorDetail,
-    HealthCheckResponse,
-    ScanStatusEnum,
-)
-from app.exceptions import (
-    VulnScannerException,
-    ScanNotFoundException,
-    DatabaseConnectionException,
-    RateLimitExceededException,
-)
+from app.database import get_engine, get_session_factory, Base, get_db_session, init_db, close_db
+from app.models import VulnerabilityScan, ScanStatus, ComplianceStatus
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("app.main")
+
 
 # =============================================================================
-# LOGGING CONFIGURATION
+# Pydantic Models
 # =============================================================================
 
-logging.basicConfig(
-    level=getattr(logging, settings.log_level),
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
-logger = logging.getLogger(__name__)
+class ScanRequest(BaseModel):
+    """Request model for initiating a scan"""
+    image_name: str = Field(..., min_length=1, max_length=255)
+    image_tag: str = Field(default="latest", max_length=128)
+    registry: str = Field(default="docker.io", max_length=255)
+    force_rescan: bool = Field(default=False)
+
+
+class ScanResponse(BaseModel):
+    """Response model for scan results"""
+    id: str
+    image_name: str
+    image_tag: str
+    registry: str
+    status: str
+    risk_score: int = 0
+    is_compliant: bool = False
+    critical_count: int = 0
+    high_count: int = 0
+    medium_count: int = 0
+    low_count: int = 0
+    total_vulnerabilities: int = 0
+    fixable_count: int = 0
+    scan_duration: Optional[float] = None
+    error_message: Optional[str] = None
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+    raw_report: Optional[dict] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PaginatedScans(BaseModel):
+    """Paginated list of scans"""
+    items: List[ScanResponse]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class DashboardStats(BaseModel):
+    """Dashboard statistics"""
+    total_scans: int = 0
+    completed_scans: int = 0
+    failed_scans: int = 0
+    active_scans: int = 0
+    critical_count: int = 0
+    high_count: int = 0
+    medium_count: int = 0
+    low_count: int = 0
+    compliant_count: int = 0
+    non_compliant_count: int = 0
+    fixable_percentage: float = 0.0
+    avg_risk_score: float = 0.0
+
 
 # =============================================================================
-# APPLICATION STARTUP TIME (for uptime calculation)
-# =============================================================================
-
-APP_START_TIME = time.time()
-
-# =============================================================================
-# LIFESPAN MANAGER - Startup/Shutdown Events
+# Application Lifecycle
 # =============================================================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Application lifespan manager.
-    
-    Startup:
-    - Initialize database connection pool
-    - Create tables if needed (dev only)
-    
-    Shutdown:
-    - Close all database connections gracefully
-    """
+    """Application startup and shutdown"""
     logger.info("Starting Container Vulnerability Scanner API...")
     
-    # Startup
+    # Initialize database tables
     try:
         await init_db()
         logger.info("Database initialized successfully")
     except Exception as e:
         logger.error(f"Failed to initialize database: {e}")
-        # Don't fail startup - let health checks report the issue
     
     yield
     
-    # Shutdown
+    # Cleanup
     logger.info("Shutting down API...")
     await close_db()
-    logger.info("Database connections closed")
 
 
 # =============================================================================
-# FASTAPI APPLICATION
+# FastAPI Application
 # =============================================================================
 
 app = FastAPI(
-    title=settings.app_name,
-    description="""
-    ## Container Vulnerability Scanner API
-    
-    A production-grade vulnerability scanning platform for Docker images.
-    
-    ### Features:
-    - **Idempotent Scanning**: Duplicate requests within 1 hour return cached results
-    - **Real-time Status**: Poll scan status with progress percentage
-    - **Risk Scoring**: Custom weighted scoring (Critical=100, High=50, etc.)
-    - **Compliance Tracking**: Automatic compliance classification
-    
-    ### Authentication:
-    Currently using API key authentication (header: X-API-Key)
-    """,
-    version=settings.app_version,
+    title="Container Vulnerability Scanner",
+    description="Scan Docker images for security vulnerabilities using Trivy",
+    version="1.0.0",
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
 )
 
-# =============================================================================
-# MIDDLEWARE
-# =============================================================================
-
-# CORS Configuration
+# CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-RateLimit-Remaining"],
 )
 
 
-@app.middleware("http")
-async def add_request_id_middleware(request: Request, call_next):
-    """
-    Add unique request ID for tracing.
-    
-    The request ID is:
-    1. Read from X-Request-ID header if provided
-    2. Generated as UUID if not provided
-    3. Attached to response headers
-    4. Available in request.state for logging
-    """
-    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
-    request.state.request_id = request_id
-    
-    # Process request
-    response = await call_next(request)
-    
-    # Add request ID to response
-    response.headers["X-Request-ID"] = request_id
-    
-    return response
-
-
-@app.middleware("http")
-async def log_requests_middleware(request: Request, call_next):
-    """Log all incoming requests with timing."""
-    start_time = time.time()
-    
-    # Process request
-    response = await call_next(request)
-    
-    # Calculate duration
-    duration = time.time() - start_time
-    
-    # Log (skip health checks to reduce noise)
-    if not request.url.path.startswith("/health"):
-        logger.info(
-            f"{request.method} {request.url.path} "
-            f"status={response.status_code} "
-            f"duration={duration:.3f}s "
-            f"request_id={getattr(request.state, 'request_id', 'unknown')}"
-        )
-    
-    return response
-
-
-# =============================================================================
-# EXCEPTION HANDLERS
-# =============================================================================
-
-@app.exception_handler(VulnScannerException)
-async def vuln_scanner_exception_handler(
-    request: Request,
-    exc: VulnScannerException,
-) -> JSONResponse:
-    """Handle custom domain exceptions."""
-    
-    # Map error codes to HTTP status codes
-    status_code_map = {
-        "SCAN_NOT_FOUND": status.HTTP_404_NOT_FOUND,
-        "INVALID_IMAGE": status.HTTP_400_BAD_REQUEST,
-        "RATE_LIMIT_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
-        "DATABASE_ERROR": status.HTTP_503_SERVICE_UNAVAILABLE,
-        "DATABASE_TRANSACTION_ERROR": status.HTTP_503_SERVICE_UNAVAILABLE,
-        "SCAN_ALREADY_EXISTS": status.HTTP_409_CONFLICT,
-    }
-    
-    http_status = status_code_map.get(exc.error_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
-    
-    return JSONResponse(
-        status_code=http_status,
-        content={
-            "status": "error",
-            "error": {
-                "code": exc.error_code,
-                "message": exc.message,
-                "details": exc.details,
-            },
-            "request_id": getattr(request.state, "request_id", None),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        },
-    )
-
-
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(
-    request: Request,
-    exc: RequestValidationError,
-) -> JSONResponse:
-    """Handle Pydantic validation errors."""
-    
-    # Extract first error for simple message
-    errors = exc.errors()
-    first_error = errors[0] if errors else {}
-    field = ".".join(str(loc) for loc in first_error.get("loc", []))
-    message = first_error.get("msg", "Validation error")
-    
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content={
-            "status": "error",
-            "error": {
-                "code": "VALIDATION_ERROR",
-                "message": f"Invalid input: {message}",
-                "field": field,
-                "details": {"errors": errors},
-            },
-            "request_id": getattr(request.state, "request_id", None),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        },
-    )
-
-
-@app.exception_handler(SQLAlchemyError)
-async def sqlalchemy_exception_handler(
-    request: Request,
-    exc: SQLAlchemyError,
-) -> JSONResponse:
-    """Handle database errors gracefully."""
-    
-    logger.error(f"Database error: {exc}")
-    
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={
-            "status": "error",
-            "error": {
-                "code": "DATABASE_ERROR",
-                "message": "Database temporarily unavailable",
-                "details": None,  # Don't expose internal details
-            },
-            "request_id": getattr(request.state, "request_id", None),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        },
-    )
-
-
+# Global exception handler to ensure all errors return JSON
 @app.exception_handler(Exception)
-async def generic_exception_handler(
-    request: Request,
-    exc: Exception,
-) -> JSONResponse:
-    """Catch-all handler for unexpected errors."""
-    
-    logger.exception(f"Unexpected error: {exc}")
-    
+async def global_exception_handler(request: Request, exc: Exception):
+    """Catch all unhandled exceptions and return a JSON response"""
+    logger.exception(f"Unhandled exception: {exc}")
     return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        status_code=500,
         content={
-            "status": "error",
-            "error": {
-                "code": "INTERNAL_ERROR",
-                "message": "An unexpected error occurred",
-                "details": None,
-            },
-            "request_id": getattr(request.state, "request_id", None),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        },
+            "detail": "Internal server error",
+            "message": str(exc) if os.getenv("DEBUG", "false").lower() == "true" else "An unexpected error occurred",
+        }
     )
 
 
-# =============================================================================
-# HEALTH CHECK ENDPOINTS
-# =============================================================================
-
-@app.get(
-    "/health",
-    tags=["Health"],
-    response_model=HealthCheckResponse,
-    summary="Basic health check",
-)
-async def health_check() -> HealthCheckResponse:
-    """
-    Basic health check for load balancers.
+# Request ID middleware
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request_id = str(uuid.uuid4())
+    request.state.request_id = request_id
+    start_time = datetime.utcnow()
     
-    Returns 200 if the API is running.
-    Does NOT check database (use /health/ready for that).
-    """
-    return HealthCheckResponse(
-        status="healthy",
-        version=settings.app_version,
-        database="unchecked",
-        worker="unchecked",
-        uptime_seconds=round(time.time() - APP_START_TIME, 2),
-    )
-
-
-@app.get(
-    "/health/ready",
-    tags=["Health"],
-    response_model=HealthCheckResponse,
-    summary="Readiness check (includes database)",
-)
-async def readiness_check() -> HealthCheckResponse:
-    """
-    Readiness check for Kubernetes.
+    response = await call_next(request)
     
-    Verifies:
-    - Database connection is healthy
-    - Connection pool has available connections
-    
-    Use this for readinessProbe in Kubernetes.
-    """
-    db_status = await db_health_check()
-    
-    is_ready = db_status.get("status") == "healthy"
-    
-    return HealthCheckResponse(
-        status="healthy" if is_ready else "unhealthy",
-        version=settings.app_version,
-        database=db_status.get("database", "unknown"),
-        worker="unchecked",  # TODO: Add worker health check
-        uptime_seconds=round(time.time() - APP_START_TIME, 2),
-    )
-
-
-@app.get(
-    "/health/live",
-    tags=["Health"],
-    status_code=status.HTTP_200_OK,
-    summary="Liveness check",
-)
-async def liveness_check() -> dict:
-    """
-    Liveness check for Kubernetes.
-    
-    Returns 200 if the process is alive.
-    Use this for livenessProbe in Kubernetes.
-    """
-    return {"status": "alive"}
-
-
-# =============================================================================
-# SCAN ENDPOINTS
-# =============================================================================
-
-async def get_scan_service(db: AsyncSession = Depends(get_db)) -> ScanService:
-    """
-    Dependency injection for ScanService.
-    
-    This allows:
-    - Easy mocking in tests
-    - Consistent service instantiation
-    - Proper session lifecycle management
-    """
-    return ScanService(db)
-
-
-@app.post(
-    "/api/v1/scan",
-    tags=["Scans"],
-    response_model=ScanCreatedResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Submit a vulnerability scan request",
-    responses={
-        200: {"description": "Cached result returned (cache hit)", "headers": {
-            "X-Cache": {"description": "HIT if cached result returned", "schema": {"type": "string"}}
-        }},
-        202: {"description": "New scan queued"},
-        409: {"description": "Scan already in progress"},
-        422: {"description": "Validation error"},
-        503: {"description": "Database unavailable"},
-    },
-)
-async def submit_scan(
-    request: ScanRequest,
-    background_tasks: BackgroundTasks,
-    http_request: Request,
-    service: Annotated[ScanService, Depends(get_scan_service)],
-) -> Response:
-    """
-    Submit a vulnerability scan request with idempotency.
-    
-    ## Idempotency Behavior:
-    
-    - If a **COMPLETED** scan for the same image exists from the last **60 minutes**,
-      the cached result is returned immediately (HTTP 200 + `X-Cache: HIT` header).
-    - If no cached result exists, a new scan is queued (HTTP 202 + `X-Cache: MISS`).
-    - Use `force_rescan: true` to bypass the cache.
-    
-    ## Request Body:
-    
-    ```json
-    {
-        "image_name": "nginx",
-        "image_tag": "latest",
-        "registry": "docker.io",
-        "force_rescan": false
-    }
-    ```
-    
-    ## Response Headers:
-    
-    - `X-Cache: HIT` - Result returned from cache
-    - `X-Cache: MISS` - New scan triggered
-    - `X-Cache: BYPASS` - Cache bypassed (force_rescan=true)
-    
-    ## Response Body:
-    
-    - `cache_hit: true` indicates a cached result was returned
-    - `poll_url` provides the endpoint to check scan status
-    """
-    result = await service.submit_scan_request(
-        image_name=request.image_name,
-        image_tag=request.image_tag,
-        registry=request.registry,
-        force_rescan=request.force_rescan,
-        background_tasks=background_tasks,
-        triggered_by=getattr(http_request.state, "request_id", "api"),
+    duration = (datetime.utcnow() - start_time).total_seconds()
+    logger.info(
+        f"{request.method} {request.url.path} "
+        f"status={response.status_code} "
+        f"duration={duration:.3f}s "
+        f"request_id={request_id}"
     )
     
-    # Determine response status code and cache header
-    # 200 for cache hit, 202 for new scan queued
-    if result.cache_hit:
-        response_status = status.HTTP_200_OK
-        cache_header = "HIT"
-    elif request.force_rescan:
-        response_status = status.HTTP_202_ACCEPTED
-        cache_header = "BYPASS"
-    else:
-        response_status = status.HTTP_202_ACCEPTED
-        cache_header = "MISS"
-    
-    response_data = ScanCreatedResponse(
-        id=result.scan.id,
-        status=ScanStatusEnum(result.scan.status.value),
-        full_image=result.full_image,
-        cache_hit=result.cache_hit,
-        cached_at=result.scan.created_at if result.cache_hit else None,
-        message=(
-            "Returning cached scan result"
-            if result.cache_hit
-            else "Scan queued successfully"
-        ),
-    )
-    
-    # Return with appropriate status code and X-Cache header
-    return JSONResponse(
-        status_code=response_status,
-        content=response_data.model_dump(mode="json"),
-        headers={"X-Cache": cache_header},
-    )
-
-
-@app.get(
-    "/api/v1/scan/{scan_id}",
-    tags=["Scans"],
-    response_model=ScanDetailResponse,
-    summary="Get full scan report",
-    responses={
-        404: {"description": "Scan not found"},
-        503: {"description": "Database unavailable"},
-    },
-)
-async def get_scan(
-    scan_id: Annotated[uuid.UUID, Path(description="Scan UUID")],
-    service: Annotated[ScanService, Depends(get_scan_service)],
-    include_raw: Annotated[bool, Query(description="Include raw Trivy JSON")] = False,
-) -> ScanDetailResponse:
-    """
-    Get full scan details including vulnerability metrics.
-    
-    ## Parameters:
-    
-    - `scan_id`: UUID of the scan
-    - `include_raw`: Set to `true` to include the full Trivy JSON output
-      (warning: can be very large, ~50KB-5MB)
-    
-    ## Response:
-    
-    Returns complete scan details with:
-    - Vulnerability counts by severity
-    - Risk assessment with compliance status
-    - Timing metrics
-    - Raw Trivy report (if requested)
-    """
-    scan = await service.get_scan_by_id(scan_id)
-    
-    # Build response
-    response = ScanDetailResponse.model_validate(scan)
-    
-    # Optionally exclude raw report (default behavior)
-    if not include_raw:
-        response.raw_report = None
-    
+    response.headers["X-Request-ID"] = request_id
     return response
 
 
-@app.get(
-    "/api/v1/scan/{scan_id}/status",
-    tags=["Scans"],
-    summary="Get scan status (lightweight)",
-    responses={
-        404: {"description": "Scan not found"},
-    },
-)
-async def get_scan_status(
-    scan_id: Annotated[uuid.UUID, Path(description="Scan UUID")],
-    service: Annotated[ScanService, Depends(get_scan_service)],
-) -> dict:
-    """
-    Get lightweight scan status for polling.
-    
-    ## Use Case:
-    
-    Poll this endpoint every 3-5 seconds while `is_terminal` is `false`.
-    
-    ## Response:
-    
-    ```json
-    {
-        "id": "uuid",
-        "status": "scanning",
-        "is_terminal": false,
-        "progress": 50,
-        "error_message": null
-    }
-    ```
-    
-    ## Progress Values:
-    
-    - `pending`: 0%
-    - `pulling`: 20%
-    - `scanning`: 50%
-    - `parsing`: 80%
-    - `completed`: 100%
-    - `failed`: 100%
-    """
-    return await service.get_scan_status(scan_id)
+# =============================================================================
+# Health Check
+# =============================================================================
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint"""
+    return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
 
 
-@app.get(
-    "/api/v1/scans",
-    tags=["Scans"],
-    response_model=ScanListResponse,
-    summary="List all scans with pagination",
-)
+# =============================================================================
+# Scan Endpoints
+# =============================================================================
+
+@app.post("/api/v1/scan", status_code=202)
+async def create_scan(
+    request: ScanRequest,
+):
+    """
+    Submit a new vulnerability scan request.
+    
+    The scan will be picked up by the worker service for processing.
+    """
+    from app.services import create_scan_request
+    
+    async with get_db_session() as session:
+        scan = await create_scan_request(
+            session=session,
+            image_name=request.image_name,
+            image_tag=request.image_tag,
+            registry=request.registry,
+            force_rescan=request.force_rescan,
+        )
+        
+        # Scan is created with PENDING status
+        # The worker service polls for pending scans and processes them
+        # This decouples the API from scan execution
+        
+        return {
+            "id": str(scan.id),
+            "image_name": scan.image_name,
+            "image_tag": scan.image_tag,
+            "status": scan.status.value,
+            "message": "Scan queued successfully",
+        }
+
+
+@app.get("/api/v1/scans", response_model=PaginatedScans)
 async def list_scans(
-    service: Annotated[ScanService, Depends(get_scan_service)],
-    page: Annotated[int, Query(ge=1, description="Page number")] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100, description="Items per page")] = 20,
-    status_filter: Annotated[ScanStatusEnum | None, Query(alias="status")] = None,
-    image: Annotated[str | None, Query(description="Filter by image name")] = None,
-    compliant_only: Annotated[bool, Query(description="Only compliant scans")] = False,
-) -> ScanListResponse:
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    status: Optional[str] = None,
+    image_name: Optional[str] = None,
+):
     """
-    List scans with filtering and pagination.
-    
-    ## Filters:
-    
-    - `status`: Filter by scan status (pending, scanning, completed, failed)
-    - `image`: Filter by image name (partial match)
-    - `compliant_only`: Only return compliant scans
-    
-    ## Pagination:
-    
-    - Default page size: 20
-    - Maximum page size: 100
+    List all vulnerability scans with pagination.
     """
-    # Convert Pydantic enum to SQLAlchemy enum if provided
-    from app.models import ScanStatus as ModelScanStatus
-    sa_status = None
-    if status_filter:
-        sa_status = ModelScanStatus(status_filter.value)
-    
-    scans, total = await service.list_scans(
-        page=page,
-        page_size=page_size,
-        status=sa_status,
-        image_filter=image,
-        compliant_only=compliant_only,
-    )
-    
-    # Calculate pagination metadata
-    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
-    
-    return ScanListResponse(
-        items=[ScanSummaryResponse.model_validate(s) for s in scans],
-        pagination=PaginationMeta(
+    async with get_db_session() as session:
+        # Build query
+        query = select(VulnerabilityScan)
+        count_query = select(func.count(VulnerabilityScan.id))
+        
+        # Apply filters
+        if status:
+            query = query.where(VulnerabilityScan.status == status)
+            count_query = count_query.where(VulnerabilityScan.status == status)
+        if image_name:
+            query = query.where(VulnerabilityScan.image_name.ilike(f"%{image_name}%"))
+            count_query = count_query.where(VulnerabilityScan.image_name.ilike(f"%{image_name}%"))
+        
+        # Get total count
+        total_result = await session.execute(count_query)
+        total = total_result.scalar() or 0
+        
+        # Apply pagination
+        query = query.order_by(desc(VulnerabilityScan.created_at))
+        query = query.offset((page - 1) * page_size).limit(page_size)
+        
+        result = await session.execute(query)
+        scans = result.scalars().all()
+        
+        return PaginatedScans(
+            items=[
+                ScanResponse(
+                    id=str(s.id),
+                    image_name=s.image_name,
+                    image_tag=s.image_tag,
+                    registry=s.registry,
+                    status=s.status.value,
+                    risk_score=s.risk_score,
+                    is_compliant=s.is_compliant,
+                    critical_count=s.critical_count,
+                    high_count=s.high_count,
+                    medium_count=s.medium_count,
+                    low_count=s.low_count,
+                    total_vulnerabilities=s.total_vulnerabilities,
+                    fixable_count=s.fixable_count,
+                    scan_duration=s.scan_duration,
+                    error_message=s.error_message,
+                    created_at=s.created_at,
+                    completed_at=s.completed_at,
+                )
+                for s in scans
+            ],
             total=total,
             page=page,
             page_size=page_size,
-            total_pages=total_pages,
-            has_next=page < total_pages,
-            has_prev=page > 1,
-        ),
-    )
+            pages=(total + page_size - 1) // page_size,
+        )
 
 
-# =============================================================================
-# DASHBOARD ENDPOINTS
-# =============================================================================
-
-@app.get(
-    "/api/v1/dashboard/stats",
-    tags=["Dashboard"],
-    summary="Get aggregated dashboard statistics",
-)
-async def get_dashboard_stats(
-    service: Annotated[ScanService, Depends(get_scan_service)],
-) -> dict:
+@app.get("/api/v1/scans/{scan_id}", response_model=ScanResponse)
+async def get_scan(scan_id: str):
     """
-    Get aggregated metrics for the security dashboard.
-    
-    ## Response:
-    
-    ```json
-    {
-        "total_scans": 1234,
-        "completed_scans": 1200,
-        "failed_scans": 34,
-        "pending_scans": 5,
-        "compliant_images": 800,
-        "non_compliant_images": 400,
-        "compliance_rate": 66.67,
-        "average_risk_score": 45.2,
-        "top_risky_images": [...],
-        "recent_scans": [...]
-    }
-    ```
+    Get detailed scan results by ID.
     """
-    stats = await service.get_dashboard_stats()
-    
-    return {
-        "total_scans": stats.total_scans,
-        "completed_scans": stats.completed_scans,
-        "failed_scans": stats.failed_scans,
-        "pending_scans": stats.pending_scans,
-        "compliant_images": stats.compliant_images,
-        "non_compliant_images": stats.non_compliant_images,
-        "compliance_rate": stats.compliance_rate,
-        "average_risk_score": stats.average_risk_score,
-        "top_risky_images": stats.top_risky_images,
-        "recent_scans": [
-            ScanSummaryResponse.model_validate(s).model_dump(mode="json")
-            for s in stats.recent_scans[:10]
-        ],
-    }
+    async with get_db_session() as session:
+        result = await session.execute(
+            select(VulnerabilityScan).where(VulnerabilityScan.id == scan_id)
+        )
+        scan = result.scalar_one_or_none()
+        
+        if not scan:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        
+        return ScanResponse(
+            id=str(scan.id),
+            image_name=scan.image_name,
+            image_tag=scan.image_tag,
+            registry=scan.registry,
+            status=scan.status.value,
+            risk_score=scan.risk_score,
+            is_compliant=scan.is_compliant,
+            critical_count=scan.critical_count,
+            high_count=scan.high_count,
+            medium_count=scan.medium_count,
+            low_count=scan.low_count,
+            total_vulnerabilities=scan.total_vulnerabilities,
+            fixable_count=scan.fixable_count,
+            scan_duration=scan.scan_duration,
+            error_message=scan.error_message,
+            created_at=scan.created_at,
+            completed_at=scan.completed_at,
+            raw_report=scan.raw_report,
+        )
 
 
-@app.get(
-    "/api/v1/dashboard/trend/{image_name}",
-    tags=["Dashboard"],
-    summary="Get vulnerability trend for an image",
-)
-async def get_image_trend(
-    image_name: Annotated[str, Path(description="Image name")],
-    service: Annotated[ScanService, Depends(get_scan_service)],
-    tag: Annotated[str, Query(description="Image tag")] = "latest",
-    days: Annotated[int, Query(ge=1, le=365, description="Days of history")] = 30,
-) -> dict:
+@app.delete("/api/v1/scans/{scan_id}")
+async def delete_scan(scan_id: str):
     """
-    Get vulnerability trend for a specific image over time.
-    
-    ## Use Case:
-    
-    Track security posture changes for an image across multiple scans.
-    
-    ## Response:
-    
-    ```json
-    {
-        "image": "nginx:latest",
-        "trend_direction": "IMPROVING",
-        "data_points": [
-            {
-                "date": "2024-01-01T00:00:00Z",
-                "risk_score": 150,
-                "total_vulnerabilities": 25,
-                "critical_count": 1,
-                "high_count": 2
-            }
-        ]
-    }
-    ```
+    Delete a scan and all its related data from the database.
     """
-    data_points = await service.get_image_trend(image_name, tag, days)
-    
-    # Calculate trend direction
-    trend = "INSUFFICIENT_DATA"
-    if len(data_points) >= 2:
-        first_score = data_points[0]["risk_score"]
-        last_score = data_points[-1]["risk_score"]
-        if last_score < first_score:
-            trend = "IMPROVING"
-        elif last_score > first_score:
-            trend = "DEGRADING"
-        else:
-            trend = "STABLE"
-    
-    return {
-        "image": f"{image_name}:{tag}",
-        "trend_direction": trend,
-        "data_points": data_points,
-    }
+    async with get_db_session() as session:
+        # First check if scan exists
+        result = await session.execute(
+            select(VulnerabilityScan).where(VulnerabilityScan.id == scan_id)
+        )
+        scan = result.scalar_one_or_none()
+        
+        if not scan:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        
+        # Delete related audit logs first (if any)
+        try:
+            from app.models import ScanAuditLog
+            await session.execute(
+                select(ScanAuditLog).where(ScanAuditLog.scan_id == scan_id)
+            )
+            # Delete audit logs
+            from sqlalchemy import delete
+            await session.execute(
+                delete(ScanAuditLog).where(ScanAuditLog.scan_id == scan_id)
+            )
+        except Exception as e:
+            logger.warning(f"Could not delete audit logs for scan {scan_id}: {e}")
+        
+        # Delete related vulnerability details (if any)
+        try:
+            from app.models import VulnerabilityDetail
+            from sqlalchemy import delete
+            await session.execute(
+                delete(VulnerabilityDetail).where(VulnerabilityDetail.scan_id == scan_id)
+            )
+        except Exception as e:
+            logger.warning(f"Could not delete vulnerability details for scan {scan_id}: {e}")
+        
+        # Delete the scan
+        await session.delete(scan)
+        await session.commit()
+        
+        logger.info(f"Deleted scan {scan_id} and related data")
+        
+        return {"message": "Scan deleted successfully", "id": scan_id}
+
+
+@app.get("/api/v1/dashboard/stats", response_model=DashboardStats)
+async def get_dashboard_stats():
+    """
+    Get aggregated dashboard statistics.
+    """
+    async with get_db_session() as session:
+        # Get counts by status
+        result = await session.execute(
+            select(
+                func.count(VulnerabilityScan.id).label("total"),
+                func.count(VulnerabilityScan.id).filter(
+                    VulnerabilityScan.status == ScanStatus.completed
+                ).label("completed"),
+                func.count(VulnerabilityScan.id).filter(
+                    VulnerabilityScan.status == ScanStatus.failed
+                ).label("failed"),
+                func.count(VulnerabilityScan.id).filter(
+                    VulnerabilityScan.status.in_([
+                        ScanStatus.pending, ScanStatus.pulling,
+                        ScanStatus.scanning, ScanStatus.parsing
+                    ])
+                ).label("active"),
+                func.sum(VulnerabilityScan.critical_count).label("critical"),
+                func.sum(VulnerabilityScan.high_count).label("high"),
+                func.sum(VulnerabilityScan.medium_count).label("medium"),
+                func.sum(VulnerabilityScan.low_count).label("low"),
+                func.count(VulnerabilityScan.id).filter(
+                    VulnerabilityScan.is_compliant == True
+                ).label("compliant"),
+                func.avg(VulnerabilityScan.risk_score).label("avg_risk"),
+                func.sum(VulnerabilityScan.fixable_count).label("fixable"),
+                func.sum(VulnerabilityScan.total_vulnerabilities).label("total_vulns"),
+            )
+        )
+        
+        row = result.one()
+        
+        total_vulns = row.total_vulns or 0
+        fixable = row.fixable or 0
+        fixable_pct = (fixable / total_vulns * 100) if total_vulns > 0 else 0
+        
+        return DashboardStats(
+            total_scans=row.total or 0,
+            completed_scans=row.completed or 0,
+            failed_scans=row.failed or 0,
+            active_scans=row.active or 0,
+            critical_count=row.critical or 0,
+            high_count=row.high or 0,
+            medium_count=row.medium or 0,
+            low_count=row.low or 0,
+            compliant_count=row.compliant or 0,
+            non_compliant_count=(row.completed or 0) - (row.compliant or 0),
+            fixable_percentage=round(fixable_pct, 1),
+            avg_risk_score=round(row.avg_risk or 0, 1),
+        )
 
 
 # =============================================================================
-# ROOT ENDPOINT
+# Upload Router (imported after app is defined)
 # =============================================================================
 
-@app.get("/", tags=["Root"])
-async def root() -> dict:
-    """API root - basic info and links."""
-    return {
-        "name": settings.app_name,
-        "version": settings.app_version,
-        "docs": "/docs",
-        "health": "/health",
-        "api": "/api/v1",
-    }
-
-
-# =============================================================================
-# DEVELOPMENT SERVER
-# =============================================================================
-
-if __name__ == "__main__":
-    import uvicorn
-    
-    uvicorn.run(
-        "app.main:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        reload=settings.is_development,
-        workers=1 if settings.is_development else settings.api_workers,
-    )
+try:
+    from app.routes.upload import router as upload_router
+    app.include_router(upload_router, prefix="/api/v1", tags=["upload"])
+except ImportError as e:
+    logger.warning(f"Upload router not available: {e}")

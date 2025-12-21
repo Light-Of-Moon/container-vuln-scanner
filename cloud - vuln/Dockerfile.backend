@@ -80,13 +80,15 @@ FROM python-deps AS final
 # Copy application code
 COPY . .
 
-# Create directories for Trivy cache and temp files
-RUN mkdir -p /root/.cache/trivy /tmp/trivy_scans \
-    && chmod -R 755 /root/.cache/trivy /tmp/trivy_scans
+# Create directories for Trivy cache and temp files with proper permissions
+# This fixes the "mkdir /root/.cache: permission denied" error
+RUN mkdir -p /root/.cache/trivy /tmp/trivy_scans /app/trivy-cache \
+    && chmod -R 777 /root/.cache/trivy /tmp/trivy_scans /app/trivy-cache
 
 # Set environment defaults (can be overridden in docker-compose)
-ENV TRIVY_CACHE_DIR=/root/.cache/trivy \
+ENV TRIVY_CACHE_DIR=/app/trivy-cache \
     TRIVY_BINARY_PATH=/usr/bin/trivy \
+    TRIVY_TEMP_DIR=/tmp/trivy_scans \
     ENVIRONMENT=development \
     LOG_LEVEL=INFO
 

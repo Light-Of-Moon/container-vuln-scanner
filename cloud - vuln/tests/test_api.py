@@ -172,7 +172,7 @@ async def test_submit_scan_idempotency_cache_hit(client: AsyncClient, db_session
         image_name="redis",
         image_tag="7.0",
         registry="docker.io",
-        status=ScanStatus.COMPLETED,
+        status=ScanStatus.completed,
         risk_score=50,
         critical_count=0,
         high_count=1,
@@ -207,7 +207,7 @@ async def test_submit_scan_force_rescan(client: AsyncClient, db_session: AsyncSe
         image_name="alpine",
         image_tag="3.18",
         registry="docker.io",
-        status=ScanStatus.COMPLETED,
+        status=ScanStatus.completed,
     )
     db_session.add(existing_scan)
     await db_session.commit()
@@ -258,7 +258,7 @@ async def test_get_scan_by_id(client: AsyncClient, db_session: AsyncSession):
         image_name="ubuntu",
         image_tag="22.04",
         registry="docker.io",
-        status=ScanStatus.COMPLETED,
+        status=ScanStatus.completed,
         risk_score=150,
         critical_count=1,
         high_count=2,
@@ -301,7 +301,7 @@ async def test_get_scan_status(client: AsyncClient, db_session: AsyncSession):
         image_name="postgres",
         image_tag="15",
         registry="docker.io",
-        status=ScanStatus.SCANNING,
+        status=ScanStatus.scanning,
     )
     db_session.add(scan)
     await db_session.commit()
@@ -342,7 +342,7 @@ async def test_list_scans_with_data(client: AsyncClient, db_session: AsyncSessio
             image_name=f"image{i}",
             image_tag="latest",
             registry="docker.io",
-            status=ScanStatus.COMPLETED,
+            status=ScanStatus.completed,
             risk_score=i * 10,
         )
         db_session.add(scan)
@@ -369,20 +369,20 @@ async def test_dashboard_stats(client: AsyncClient, db_session: AsyncSession):
     scans = [
         VulnerabilityScan(
             image_name="app1", image_tag="v1", registry="docker.io",
-            status=ScanStatus.COMPLETED, is_compliant=True, risk_score=0,
+            status=ScanStatus.completed, is_compliant=True, risk_score=0,
         ),
         VulnerabilityScan(
             image_name="app2", image_tag="v1", registry="docker.io",
-            status=ScanStatus.COMPLETED, is_compliant=False, risk_score=150,
+            status=ScanStatus.completed, is_compliant=False, risk_score=150,
             critical_count=1,
         ),
         VulnerabilityScan(
             image_name="app3", image_tag="v1", registry="docker.io",
-            status=ScanStatus.FAILED,
+            status=ScanStatus.failed,
         ),
         VulnerabilityScan(
             image_name="app4", image_tag="v1", registry="docker.io",
-            status=ScanStatus.PENDING,
+            status=ScanStatus.pending,
         ),
     ]
     for scan in scans:

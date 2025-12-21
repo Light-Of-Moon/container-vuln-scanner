@@ -13,6 +13,8 @@ import {
   Shield,
   Copy,
   Check,
+  Eye,
+  Trash2,
 } from 'lucide-react';
 
 /**
@@ -245,7 +247,7 @@ const ExpandedDetails = ({ scan }) => {
 };
 
 // Single table row
-const ScanRow = ({ scan, isExpanded, onToggle, onRescan }) => {
+const ScanRow = ({ scan, isExpanded, onToggle, onRescan, onViewDetails, onDelete }) => {
   const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
     const date = new Date(dateString);
@@ -334,6 +336,28 @@ const ScanRow = ({ scan, isExpanded, onToggle, onRescan }) => {
             >
               <ExternalLink className="w-4 h-4" />
             </a>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onViewDetails(scan);
+              }}
+              className="p-1.5 text-slate-400 hover:text-neon-blue hover:bg-neon-blue/10 rounded transition-colors"
+              title="View Details"
+            >
+              <Eye className="w-4 h-4" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (window.confirm(`Are you sure you want to delete scan for ${scan.image_name}:${scan.image_tag}?`)) {
+                  onDelete(scan);
+                }
+              }}
+              className="p-1.5 text-slate-400 hover:text-severity-critical hover:bg-severity-critical/10 rounded transition-colors"
+              title="Delete Scan"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
           </div>
         </td>
       </tr>
@@ -348,6 +372,8 @@ const ScanRow = ({ scan, isExpanded, onToggle, onRescan }) => {
 const ScanTable = ({ 
   scans = [], 
   onRescan,
+  onViewDetails,
+  onDelete,
   loading = false,
   emptyMessage = "No scans found",
 }) => {
@@ -398,6 +424,8 @@ const ScanTable = ({
                 isExpanded={expandedId === scan.id}
                 onToggle={() => toggleExpand(scan.id)}
                 onRescan={onRescan}
+                onViewDetails={onViewDetails}
+                onDelete={onDelete}
               />
             ))}
           </tbody>

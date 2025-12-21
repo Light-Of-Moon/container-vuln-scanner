@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     )
     
     trivy_cache_dir: str = Field(
-        default="/tmp/trivy-cache",
+        default="/app/trivy-cache",
         description="Trivy vulnerability database cache directory",
     )
     

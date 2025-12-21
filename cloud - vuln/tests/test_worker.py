@@ -167,7 +167,7 @@ class TestCalculateRiskMetrics:
         
         # Check compliance
         assert metrics.is_compliant is False
-        assert metrics.compliance_status == ComplianceStatus.NON_COMPLIANT
+        assert metrics.compliance_status == ComplianceStatus.non_compliant
         
         # Check CVSS
         assert metrics.max_cvss_score == 9.8
@@ -184,7 +184,7 @@ class TestCalculateRiskMetrics:
         assert metrics.total_vulnerabilities == 0
         assert metrics.risk_score == 0
         assert metrics.is_compliant is True
-        assert metrics.compliance_status == ComplianceStatus.COMPLIANT
+        assert metrics.compliance_status == ComplianceStatus.compliant
     
     def test_medium_only_pending_review(
         self, sample_trivy_output_medium_only, worker_config
@@ -196,7 +196,7 @@ class TestCalculateRiskMetrics:
         assert metrics.high_count == 0
         assert metrics.medium_count == 2
         assert metrics.risk_score == 20  # 2 * 10
-        assert metrics.compliance_status == ComplianceStatus.PENDING_REVIEW
+        assert metrics.compliance_status == ComplianceStatus.pending_review
     
     def test_empty_results(self, worker_config):
         """Test handling of empty results array."""

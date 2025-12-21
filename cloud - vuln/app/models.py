@@ -60,12 +60,21 @@ class ScanStatus(str, enum.Enum):
     
     Terminal States: COMPLETED, FAILED
     """
-    PENDING = "pending"       # Queued, waiting for worker
-    PULLING = "pulling"       # Pulling Docker image
-    SCANNING = "scanning"     # Trivy scan in progress
-    PARSING = "parsing"       # Processing Trivy JSON output
-    COMPLETED = "completed"   # Scan finished successfully
-    FAILED = "failed"         # Scan failed (see error_message)
+    # Values must match PostgreSQL enum exactly (lowercase)
+    pending = "pending"       # Queued, waiting for worker
+    pulling = "pulling"       # Pulling Docker image
+    scanning = "scanning"     # Trivy scan in progress
+    parsing = "parsing"       # Processing Trivy JSON output
+    completed = "completed"   # Scan finished successfully
+    failed = "failed"         # Scan failed (see error_message)
+    
+    # Aliases for backward compatibility
+    PENDING = pending
+    PULLING = pulling
+    SCANNING = scanning
+    PARSING = parsing
+    COMPLETED = completed
+    FAILED = failed
 
 
 class SeverityLevel(str, enum.Enum):
@@ -86,9 +95,15 @@ class ComplianceStatus(str, enum.Enum):
     - NON_COMPLIANT: Has Critical or High vulnerabilities
     - PENDING_REVIEW: Has only Medium/Low (needs manual review)
     """
-    COMPLIANT = "compliant"
-    NON_COMPLIANT = "non_compliant"
-    PENDING_REVIEW = "pending_review"
+    # Values must match PostgreSQL enum exactly (lowercase)
+    compliant = "compliant"
+    non_compliant = "non_compliant"
+    pending_review = "pending_review"
+    
+    # Aliases for backward compatibility with uppercase usage
+    COMPLIANT = compliant
+    NON_COMPLIANT = non_compliant
+    PENDING_REVIEW = pending_review
 
 
 # =============================================================================
@@ -131,13 +146,14 @@ class VulnerabilityScan(Base):
         comment="Unique scan identifier (UUIDv4)"
     )
     
-    # Idempotency key - used for deduplication
+    # Idempotency key - used for deduplication (within time windows)
+    # IMPORTANT: No unique constraint to allow multiple scans of same image
     idempotency_key: Mapped[str | None] = mapped_column(
         String(64),
-        unique=True,
+        unique=False,  # Allow multiple scans of same image
         nullable=True,
         index=True,
-        comment="Hash of (image_name + tag + timestamp_bucket) for deduplication"
+        comment="Hash of (image_name + tag + timestamp_bucket) for optional deduplication"
     )
     
     # ==========================================================================
@@ -177,9 +193,9 @@ class VulnerabilityScan(Base):
     # ==========================================================================
     
     status: Mapped[ScanStatus] = mapped_column(
-        Enum(ScanStatus),
+        Enum(ScanStatus, name='scan_status', create_type=False, native_enum=True),
         nullable=False,
-        default=ScanStatus.PENDING,
+        default=ScanStatus.pending,
         index=True,
         comment="Current scan state in lifecycle"
     )
@@ -324,9 +340,9 @@ class VulnerabilityScan(Base):
     )
     
     compliance_status: Mapped[ComplianceStatus] = mapped_column(
-        Enum(ComplianceStatus),
+        Enum(ComplianceStatus, name='compliance_status', create_type=False, native_enum=True),
         nullable=False,
-        default=ComplianceStatus.PENDING_REVIEW,
+        default=ComplianceStatus.pending_review,
         index=True,
         comment="Detailed compliance classification"
     )
@@ -428,21 +444,35 @@ class VulnerabilityScan(Base):
         ),
         
         # Partial index for failed scans (retry queue)
-        # Only indexes rows where status = 'failed' AND retry_count < 3
+        # FIXED: Use lowercase enum values to match ScanStatus enum
         Index(
             "ix_scans_retry_queue",
             "status",
             "retry_count",
             "created_at",
-            postgresql_where=text("status = 'FAILED' AND retry_count < 3"),
+            postgresql_where=text("status = 'failed' AND retry_count < 3"),
         ),
         
         # Partial index for recent pending scans (worker pickup)
+        # FIXED: Use lowercase enum values to match ScanStatus enum
         Index(
             "ix_scans_pending_queue",
             "status",
             "created_at",
-            postgresql_where=text("status = 'PENDING'"),
+            postgresql_where=text("status = 'pending'"),
+        ),
+        
+        # NEW: Composite index for checking if scan is already in progress
+        # Enables fast lookup: "Is there already a non-terminal scan for this image?"
+        Index(
+            "ix_scans_active_by_image",
+            "image_name",
+            "image_tag",
+            "status",
+            "created_at",
+            postgresql_where=text(
+                "status IN ('pending', 'pulling', 'scanning', 'parsing')"
+            ),
         ),
         
         # Check constraints for data integrity
@@ -684,8 +714,14 @@ class ScanAuditLog(Base):
         index=True,
     )
     
-    previous_status: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    new_status: Mapped[str] = mapped_column(String(50), nullable=False)
+    previous_status: Mapped[ScanStatus | None] = mapped_column(
+        Enum(ScanStatus, name='scan_status', create_type=False, native_enum=True),
+        nullable=True
+    )
+    new_status: Mapped[ScanStatus] = mapped_column(
+        Enum(ScanStatus, name='scan_status', create_type=False, native_enum=True),
+        nullable=False
+    )
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
     
     # IMPORTANT: Renamed from 'metadata' to 'audit_data' 
