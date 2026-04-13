@@ -148,13 +148,23 @@ kubectl wait --for=condition=ready pod -l app=postgres -n vulnscan --timeout=120
     sleep 30
 }
 
-# Apply database migration
-echo "Applying database migration..."
+# Apply database migrations
+echo "Applying database migrations..."
 kubectl cp migrations/001_initial_schema.sql vulnscan/postgres-0:/tmp/ 2>/dev/null || true
 kubectl exec -n vulnscan postgres-0 -- psql -U scanner -d vulnscan -f /tmp/001_initial_schema.sql 2>/dev/null || {
-    echo "Migration may already be applied or postgres not ready yet"
+    echo "Migration 001 may already be applied or postgres not ready yet"
 }
-echo "✓ Database migration applied"
+
+kubectl cp migrations/002_remove_idempotency_unique_constraint.sql vulnscan/postgres-0:/tmp/ 2>/dev/null || true
+kubectl exec -n vulnscan postgres-0 -- psql -U scanner -d vulnscan -f /tmp/002_remove_idempotency_unique_constraint.sql 2>/dev/null || {
+    echo "Migration 002 may already be applied"
+}
+
+kubectl cp migrations/003_add_audit_data_column.sql vulnscan/postgres-0:/tmp/ 2>/dev/null || true
+kubectl exec -n vulnscan postgres-0 -- psql -U scanner -d vulnscan -f /tmp/003_add_audit_data_column.sql 2>/dev/null || {
+    echo "Migration 003 may already be applied"
+}
+echo "✓ Database migrations applied"
 
 # Apply API and Worker
 kubectl apply -f k8s/api.yaml

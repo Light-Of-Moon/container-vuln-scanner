@@ -1,0 +1,59 @@
+groups:
+  any: any
+  guests: 192.168.147.0/24
+  admins: 192.168.147.0/24
+  dmz: 192.168.1.0/24
+  internal: 172.18.0.0/16
+  vpn_users: 10.8.0.0/24
+rules:
+- Guests may access HTTP only
+- Admins may SSH to DMZ
+policy_rules:
+- name: VPN users may access internal subnet
+  source_role: vpn_users
+  destination: 172.18.0.0/16
+  service: ssh
+  action: ACCEPT
+  chain: FORWARD
+- name: VPN users blocked from DMZ admin SSH
+  source_role: vpn_users
+  destination: 192.168.1.0/24
+  service: ssh
+  action: DROP
+  chain: FORWARD
+blocked_ports:
+- port: 21
+  protocol: tcp
+  source: any
+  destination: any
+  action: DROP
+- port: 25
+  protocol: tcp
+  source: any
+  destination: any
+  action: DROP
+  chain: INPUT
+network:
+  interfaces:
+    external: ens33
+    internal: br-d6efefc1a095
+    dmz: br-d7625cc77133
+  internal_networks:
+  - 172.18.0.0/16
+  - 172.17.0.0/16
+  - 192.168.1.0/24
+  - 172.19.0.0/16
+  dmz_publishing:
+  - public_port: 80
+    protocol: tcp
+    internal_ip: 192.168.1.10
+    internal_port: 80
+  vpn:
+    interface: wg0
+    address: 10.8.0.1/24
+    port: 51820
+    private_key: SET_SERVER_PRIVATE_KEY
+    peers:
+    - public_key: SET_PEER_PUBLIC_KEY
+      allowed_ips: 10.8.0.2/32
+      endpoint: 198.51.100.10:51820

@@ -103,11 +103,14 @@ spec:
             - /bin/sh
             - -c
             - |
-              until nc -z postgres-lb 5432; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
+              for i in $(seq 1 60); do
+                if nc -z postgres-lb 5432; then
+                  echo "PostgreSQL is ready!"; exit 0;
+                fi
+                echo "Waiting for PostgreSQL... ($i/60)";
+                sleep 5;
               done
-              echo "PostgreSQL is ready!"
+              echo "PostgreSQL not ready after 5 minutes, exiting."; exit 1;
         
         # Pre-download Trivy vulnerability database
         - name: trivy-db-download
@@ -132,8 +135,8 @@ spec:
       
       containers:
         - name: worker
-          image: vulnscan-worker:latest
-          imagePullPolicy: Never
+          image: 889812258043.dkr.ecr.us-west-2.amazonaws.com/vulnscan-worker:latest
+          imagePullPolicy: Always
           
           command:
             - python
@@ -215,6 +218,8 @@ spec:
       
       # Don't restart too quickly on failure
       restartPolicy: Always
+      imagePullSecrets:
+        - name: ecr-secret
 
 ---
 # Service Account for Worker (if needed for container registry access)

@@ -1,0 +1,220 @@
+version: '3.9'
+
+services:
+  # =========================================================================
+  # Firewall Router - Central firewall with iptables/nftables
+  # =========================================================================
+  firewall-router:
+    image: ubuntu:22.04
+    container_name: firewall-router
+    hostname: firewall-router
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.rp_filter=0
+    volumes:
+      - ./:/app
+      - firewall-backups:/root/firewall-backups
+      - firewall-logs:/var/log
+    networks:
+      external-network:
+        ipv4_address: 192.168.1.10
+      dmz-network:
+        ipv4_address: 10.0.1.1
+      internal-network:
+        ipv4_address: 10.1.0.1
+    ports:
+      - "8022:22"      # SSH
+      - "8080:80"      # HTTP (forwarded)
+      - "8443:443"     # HTTPS (forwarded)
+      - "51820:51820/udp"  # WireGuard VPN
+    command: >
+      bash -c "
+      apt-get update &&
+      apt-get install -y \
+        openssh-server openssh-client \
+        iptables nftables \
+        iproute2 net-tools \
+        curl wget traceroute nmap dnsutils \
+        wireguard wireguard-tools \
+        python3 python3-pip \
+        nano htop tcpdump \
+        nginx &&
+      systemctl start ssh || /usr/sbin/sshd &&
+      systemctl start nginx &&
+      echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config &&
+      echo 'StrictHostKeyChecking no' > /root/.ssh/config &&
+      tail -f /dev/null
+      "
+    healthcheck:
+      test: ["CMD", "iptables", "-L", "-n", ">", "/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # =========================================================================
+  # Internal Server - Behind firewall in DMZ
+  # =========================================================================
+  internal-server:
+    image: ubuntu:22.04
+    container_name: internal-server
+    hostname: internal-server
+    networks:
+      dmz-network:
+        ipv4_address: 10.0.1.10
+    volumes:
+      - ./:/app
+      - internal-logs:/var/log
+    ports:
+      - "8081:80"      # HTTP service
+      - "8022:22"      # SSH access
+    command: >
+      bash -c "
+      apt-get update &&
+      apt-get install -y \
+        openssh-server openssh-client \
+        nginx curl wget \
+        net-tools dnsutils tcpdump &&
+      systemctl start ssh || /usr/sbin/sshd &&
+      systemctl start nginx &&
+      echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config &&
+      tail -f /dev/null
+      "
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # =========================================================================
+  # Test Client - Simulates external/internal clients
+  # =========================================================================
+  test-client:
+    image: ubuntu:22.04
+    container_name: test-client
+    hostname: test-client
+    networks:
+      external-network:
+        ipv4_address: 192.168.1.20
+    volumes:
+      - ./:/app
+    command: >
+      bash -c "
+      apt-get update &&
+      apt-get install -y \
+        curl wget traceroute nmap \
+        dnsutils net-tools nc telnet \
+        python3 python3-pip &&
+      tail -f /dev/null
+      "
+
+  # =========================================================================
+  # VPN Client - Tests WireGuard connectivity
+  # =========================================================================
+  vpn-client:
+    image: ubuntu:22.04
+    container_name: vpn-client
+    hostname: vpn-client
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.ip_forward=1
+    networks:
+      external-network:
+        ipv4_address: 192.168.1.30
+    volumes:
+      - ./:/app
+      - vpn-config:/etc/wireguard
+    command: >
+      bash -c "
+      apt-get update &&
+      apt-get install -y \
+        wireguard wireguard-tools \
+        curl wget nmap dnsutils \
+        net-tools openssh-client &&
+      tail -f /dev/null
+      "
+
+  # =========================================================================
+  # Monitoring - Prometheus + Grafana for analytics
+  # =========================================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    networks:
+      - monitoring-network
+    volumes:
+      - prometheus-data:/prometheus
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    networks:
+      - monitoring-network
+    volumes:
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+# =========================================================================
+# Networks
+# =========================================================================
+networks:
+  external-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+  dmz-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.1.0/24
+  internal-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.1.0.0/24
+  monitoring-network:
+    driver: bridge
+
+# =========================================================================
+# Volumes for persistence
+# =========================================================================
+volumes:
+  firewall-backups:
+    driver: local
+  firewall-logs:
+    driver: local
+  internal-logs:
+    driver: local
+  vpn-config:
+    driver: local
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local
